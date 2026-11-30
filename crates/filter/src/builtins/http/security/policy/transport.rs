@@ -33,6 +33,7 @@ use praxis_core::{
     egress::PeerSpec,
     subrequest::{SubRequest, SubRequestClient, SubRequestConnector, SubRequestError, SubResponse},
 };
+use praxis_tls::CachedCaCerts;
 
 /// Isolates policy connections from cluster-specific TLS state.
 ///
@@ -65,6 +66,10 @@ pub(super) struct PolicyHttpTransport {
     /// address stay refused even for a listed host. Lowercased at construction
     /// for a case-insensitive match.
     private_allowlist: Arc<HashSet<String>>,
+
+    /// Runtime CA bundle used when the policy endpoint's certificate is not
+    /// signed by a system root.
+    trust_anchors: Option<Arc<CachedCaCerts>>,
 }
 
 impl PolicyHttpTransport {
@@ -81,7 +86,14 @@ impl PolicyHttpTransport {
             dispatch_client: OnceLock::new(),
             allow_private,
             private_allowlist,
+            trust_anchors: None,
         }
+    }
+
+    /// Set the runtime trust anchors used for HTTPS policy callouts.
+    pub(super) fn with_trust_anchors(mut self, trust_anchors: Option<Arc<CachedCaCerts>>) -> Self {
+        self.trust_anchors = trust_anchors;
+        self
     }
 
     /// The client for the calling runtime, built lazily. Calls from the
@@ -98,6 +110,14 @@ impl PolicyHttpTransport {
             });
         }
         self.client.get_or_init(|| build_client(self.shared.clone()))
+    }
+
+    /// Apply the runtime trust bundle to one policy peer without changing its
+    /// URL-derived hostname verification or its isolated pool partition.
+    fn peer(&self, target: &Target, address: SocketAddr, connect_timeout: Option<Duration>) -> PeerSpec {
+        let mut peer = target.peer(address, connect_timeout);
+        peer.trust_anchors.clone_from(&self.trust_anchors);
+        peer
     }
 
     /// Test accessor for the connector this transport was handed, if any.
@@ -170,7 +190,7 @@ impl PolicyHttpTransport {
                 )));
             }
             let attempt = tokio::time::Instant::now();
-            let peer = target.peer(address, req.connect_timeout);
+            let peer = self.peer(target, address, req.connect_timeout);
 
             tracing::debug!(
                 target: "policy.transport",

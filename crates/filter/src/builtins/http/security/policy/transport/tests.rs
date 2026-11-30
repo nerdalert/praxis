@@ -462,6 +462,28 @@ fn a_tls_peer_dials_with_tls_and_its_hostname_as_server_name() {
 }
 
 #[test]
+fn runtime_ca_bundle_is_applied_to_policy_peers_without_changing_sni() {
+    let anchors = Arc::new(CachedCaCerts::new(vec![vec![1, 2, 3]]));
+    let transport =
+        PolicyHttpTransport::with_connector(None, true, no_allowlist()).with_trust_anchors(Some(Arc::clone(&anchors)));
+    let target = Target::parse("https://maas-api.tenant.svc.cluster.local:8443/internal/authorize")
+        .expect("the HTTPS service endpoint parses");
+    let peer = transport.peer(&target, "203.0.113.10:8443".parse().unwrap(), None);
+
+    assert!(peer.tls, "the HTTPS endpoint remains TLS protected");
+    assert_eq!(
+        &*peer.sni, "maas-api.tenant.svc.cluster.local",
+        "TLS verifies the URL hostname"
+    );
+    assert!(
+        peer.trust_anchors
+            .as_ref()
+            .is_some_and(|actual| Arc::ptr_eq(actual, &anchors)),
+        "policy callouts use the runtime CA bundle"
+    );
+}
+
+#[test]
 fn a_request_without_a_connect_bound_gets_the_engine_default() {
     let target = Target::parse("https://idp.example.com/jwks").unwrap();
 

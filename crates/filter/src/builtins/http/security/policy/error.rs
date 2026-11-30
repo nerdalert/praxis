@@ -79,6 +79,21 @@ pub(super) fn auth_rejection(violation: Option<&PluginViolation>) -> Rejection {
         .with_body(Bytes::from(body.into_bytes()))
 }
 
+/// Build a policy rejection for an authenticated credential that cannot
+/// access the requested model. This is an authorization denial, not an
+/// authentication challenge, so it preserves `MaaS`'s HTTP 403 contract and
+/// does not ask the client to present another Bearer credential.
+pub(super) fn identity_rejection(violation: Option<&PluginViolation>) -> Rejection {
+    let Some(violation) = violation.filter(|v| v.code == "auth.model_access_denied") else {
+        return auth_rejection(violation);
+    };
+    let code = violation.code.clone();
+    let body = format!("{code}: {}", violation.reason);
+    Rejection::status(403)
+        .with_header(VIOLATION_HEADER, code)
+        .with_body(Bytes::from(body.into_bytes()))
+}
+
 // -----------------------------------------------------------------------------
 // json_rpc_error_rejection (application-level deny — HTTP 200 + JSON-RPC error)
 // -----------------------------------------------------------------------------

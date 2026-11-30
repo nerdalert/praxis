@@ -345,6 +345,7 @@ pub(crate) fn resolve_pipelines_with_composition(
 fn runtime_registry(registry: &FilterRegistry, subrequest_client: &SubRequestClient) -> FilterRegistry {
     let mut runtime = registry.clone();
     runtime.set_policy_connector(subrequest_client.connector());
+    runtime.set_policy_trust_anchors(subrequest_client.upstream_ca());
     runtime
 }
 

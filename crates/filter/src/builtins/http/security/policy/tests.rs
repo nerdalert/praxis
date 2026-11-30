@@ -2864,6 +2864,28 @@ fn auth_rejection_falls_back_to_sentinel_when_no_violation() {
     assert_eq!(viol.expect("X-Policy-Violation header").1, "auth.unknown");
 }
 
+#[test]
+fn model_access_denial_is_forbidden_without_authentication_challenge() {
+    use ppe::praxis_policy_core::error::PluginViolation;
+
+    use super::error::identity_rejection;
+
+    let violation = PluginViolation::new("auth.model_access_denied", "not authorized for this model");
+    let rejection = identity_rejection(Some(&violation));
+    assert_eq!(rejection.status, 403);
+    assert!(
+        !rejection
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("WWW-Authenticate"))
+    );
+    let code = rejection
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("X-Policy-Violation"));
+    assert_eq!(code.map(|(_, value)| value.as_str()), Some("auth.model_access_denied"));
+}
+
 // -----------------------------------------------------------------------------
 // http_authz_rejection (generic-HTTP / L7 deny mapping)
 // -----------------------------------------------------------------------------

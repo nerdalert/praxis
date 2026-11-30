@@ -34,6 +34,7 @@ use ppe::praxis_policy_core::{
     secrets::backends::EnvSecretProviderFactory,
 };
 use praxis_core::{connectivity::CidrRange, subrequest::SubRequestConnector};
+use praxis_tls::CachedCaCerts;
 
 use super::{
     assertions::{
@@ -49,7 +50,7 @@ use super::{
     context::{PolicyResponseContext, PolicyResponseOutput},
     dispatch::{block_on_bounded, ensure_dispatch_runtime, response_dispatch_timeout},
     error::{
-        VIOLATION_HEADER, auth_rejection, deny_with_body, json_rpc_error_envelope_bytes, json_rpc_error_rejection,
+        VIOLATION_HEADER, deny_with_body, identity_rejection, json_rpc_error_envelope_bytes, json_rpc_error_rejection,
         llm_deny_rejection, llm_error_envelope_bytes_within, rate_limit_json_rpc_rejection, rate_limit_rejection,
     },
     json_rpc::{
@@ -549,7 +550,7 @@ impl PolicyFilter {
         cfg: PolicyFilterConfig,
         subrequest_connector: Option<SubRequestConnector>,
     ) -> Result<Self, FilterError> {
-        Self::build(cfg, subrequest_connector, false)
+        Self::build(cfg, subrequest_connector, None, false)
     }
 
     /// Compile policy and optionally initialize runtime resources.
@@ -557,6 +558,7 @@ impl PolicyFilter {
     fn build(
         cfg: PolicyFilterConfig,
         subrequest_connector: Option<SubRequestConnector>,
+        trust_anchors: Option<Arc<CachedCaCerts>>,
         validation_only: bool,
     ) -> Result<Self, FilterError> {
         cfg.validate_context_headers()
@@ -613,6 +615,7 @@ impl PolicyFilter {
             subrequest_connector,
             cfg.allow_private_idp,
             &cfg.trusted_private_endpoints,
+            trust_anchors,
         );
         if !mgr.set_http_transport(Arc::<PolicyHttpTransport>::clone(&transport)) {
             // Set-once, and this manager was just constructed, so a refusal
@@ -1136,10 +1139,11 @@ impl PolicyFilter {
     pub(crate) fn from_config_with_connector(
         config: &serde_yaml::Value,
         subrequest_connector: Option<SubRequestConnector>,
+        trust_anchors: Option<Arc<CachedCaCerts>>,
         validation_only: bool,
     ) -> Result<Self, FilterError> {
         let cfg: PolicyFilterConfig = parse_filter_config("policy", config)?;
-        Self::build(cfg, subrequest_connector, validation_only)
+        Self::build(cfg, subrequest_connector, trust_anchors, validation_only)
     }
 
     /// The current request's headers, lowercased, duplicate field lines
@@ -1575,6 +1579,7 @@ impl PolicyFilter {
         subrequest_connector: Option<SubRequestConnector>,
         allow_private: bool,
         trusted_private_endpoints: &[String],
+        trust_anchors: Option<Arc<CachedCaCerts>>,
     ) -> Arc<PolicyHttpTransport> {
         if allow_private {
             tracing::info!(
@@ -1595,11 +1600,10 @@ impl PolicyFilter {
                 "policy: permitting private addresses for pinned policy endpoints"
             );
         }
-        Arc::new(PolicyHttpTransport::with_connector(
-            subrequest_connector,
-            allow_private,
-            allowlist,
-        ))
+        Arc::new(
+            PolicyHttpTransport::with_connector(subrequest_connector, allow_private, allowlist)
+                .with_trust_anchors(trust_anchors),
+        )
     }
 
     /// Build the public string-valued identity projection from a validated payload.
@@ -2665,7 +2669,7 @@ impl LimitDenied {
 /// The identity a resolution produced, or the rejection it ended in.
 fn identity_from_result(result: &PipelineResult) -> Result<IdentityPayload, Rejection> {
     if !result.continue_processing {
-        return Err(auth_rejection(result.violation.as_ref()));
+        return Err(identity_rejection(result.violation.as_ref()));
     }
     IdentityPayload::from_pipeline_result(result).ok_or_else(|| {
         Rejection::status(500).with_body(Bytes::from_static(b"policy: identity result missing modified payload"))

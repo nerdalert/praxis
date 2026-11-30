@@ -8,6 +8,7 @@ use std::collections::HashMap;
 #[cfg(feature = "iterative-request-router")]
 use praxis_core::config::InsecureOptions;
 use praxis_core::subrequest::SubRequestConnector;
+use praxis_tls::CachedCaCerts;
 
 #[cfg(feature = "chain-binding")]
 use crate::binding::ChainBindingHttpFactory;
@@ -182,6 +183,11 @@ pub struct FilterRegistry {
 
     /// Sub-request connector handed to `policy` filters at construction.
     policy_connector: Option<SubRequestConnector>,
+
+    /// Runtime trust anchors used by policy HTTP callouts when the runtime
+    /// configured `upstream_ca_file`.
+    policy_trust_anchors: Option<std::sync::Arc<CachedCaCerts>>,
+
     /// Whether resource initialization is disabled for candidate validation.
     validation_only: bool,
 }
@@ -197,6 +203,7 @@ impl FilterRegistry {
             filters,
             policy_connector: None,
             validation_only: false,
+            policy_trust_anchors: None,
         }
     }
 
@@ -541,6 +548,16 @@ impl FilterRegistry {
         crate::builtins::AccessLogFilter::from_config_with_mode(config, self.validation_only).map(AnyFilter::Http)
     }
 
+    /// Supplies the runtime trust anchors to `policy` HTTP callouts.
+    ///
+    /// This is the CA bundle configured by `runtime.upstream_ca_file`. It is
+    /// kept distinct from a policy-specific CA setting so outbound policy
+    /// requests use the same verified runtime trust contract as other Praxis
+    /// sub-requests.
+    pub fn set_policy_trust_anchors(&mut self, trust_anchors: Option<std::sync::Arc<CachedCaCerts>>) {
+        self.policy_trust_anchors = trust_anchors;
+    }
+
     /// Builds a `policy` filter over this registry's sub-request connector.
     ///
     /// # Errors
@@ -549,7 +566,12 @@ impl FilterRegistry {
     /// fails to construct.
     #[cfg(feature = "policy-engine")]
     pub(crate) fn build_policy(&self, config: &serde_yaml::Value) -> Result<crate::PolicyFilter, FilterError> {
-        crate::PolicyFilter::from_config_with_connector(config, self.policy_connector.clone(), self.validation_only)
+        crate::PolicyFilter::from_config_with_connector(
+            config,
+            self.policy_connector.clone(),
+            self.policy_trust_anchors.clone(),
+            self.validation_only,
+        )
     }
 }
 
