@@ -19,6 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `FilteredSubrequestExecutor::run_classified` exposes synthesized transport
+  failures as typed callout outcomes, so callers can distinguish a local
+  deadline from a genuine upstream response with the same HTTP status.
+
 - HTTP filters can read the downstream connection's client port and local
   address from `HttpFilterContext::client_socket_addr` and
   `local_socket_addr`, including in outbound chains and on `CONNECT`.

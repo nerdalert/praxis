@@ -818,6 +818,14 @@ async fn delivery_status(result: crate::OutboundHttpOutcome) -> Result<u16, &'st
     }
     match result.outcome {
         crate::CalloutOutcome::ResponseTooLarge { .. } => Err("response_too_large"),
+        crate::CalloutOutcome::TransportFailure { failure, .. } => Err(match failure {
+            Failure::AdmissionTimeout => "admission",
+            Failure::CircuitOpen => "circuit_open",
+            Failure::Connect | Failure::Io => "transport",
+            Failure::DeadlineExceeded => "timeout",
+            Failure::InvalidRequest => "request",
+            Failure::ResponseTooLarge { .. } => "response_too_large",
+        }),
         crate::CalloutOutcome::Response(crate::CalloutResponse::Buffered(response)) => Ok(response.status),
         crate::CalloutOutcome::Response(crate::CalloutResponse::Streaming { response, mut body }) => loop {
             match body.next_chunk().await {

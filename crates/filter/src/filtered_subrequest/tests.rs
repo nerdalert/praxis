@@ -2941,7 +2941,6 @@ async fn buffered_subrequest_context_inherits_parent_session_stores() {
     );
 }
 
-#[cfg(feature = "chain-binding")]
 #[tokio::test]
 #[expect(clippy::large_futures, reason = "drives the full executor future in a test")]
 async fn subrequest_binds_credentials_to_logical_authority_not_transport() {
@@ -3699,6 +3698,7 @@ async fn common_client_preserves_per_call_mode_and_overflow() {
                 }
                 assert_eq!(observed, b"ok");
             },
+            CalloutOutcome::TransportFailure { .. } => panic!("an upstream response must not be a transport failure"),
         }
     }
     server.abort();
@@ -4844,6 +4844,7 @@ async fn configured_buffer_cap_bounds_transport_local_and_transformed_subrespons
                 crate::CalloutOutcome::Response(crate::CalloutResponse::Streaming { .. }) => {
                     panic!("{path} unexpectedly streamed")
                 },
+                crate::CalloutOutcome::TransportFailure { .. } => panic!("{path} unexpectedly failed in transport"),
             }
         }
     }
@@ -4885,6 +4886,7 @@ async fn run_classified_exactly_max_response_bytes_succeeds() {
         crate::CalloutOutcome::ResponseTooLarge { .. } => {
             panic!("a response exactly at the ceiling must not be classified too large")
         },
+        crate::CalloutOutcome::TransportFailure { .. } => panic!("a successful response cannot be a transport failure"),
     };
     assert_eq!(response.status, 200, "the upstream status must be surfaced");
     assert_eq!(
@@ -4930,6 +4932,7 @@ async fn run_classified_one_byte_over_returns_typed_response_too_large() {
         crate::CalloutOutcome::Response(_) => {
             panic!("a response one byte over the ceiling must be classified too large")
         },
+        crate::CalloutOutcome::TransportFailure { .. } => panic!("a bounded response must not fail in transport"),
     }
 }
 
@@ -4970,6 +4973,7 @@ async fn callout_separate_limits_reject_buffered_body_at_buffered_cap() {
             assert_eq!(limit, 4, "the buffered cap must win over the larger streaming cap");
         },
         crate::CalloutOutcome::Response(_) => panic!("the buffered body exceeds its four-byte cap"),
+        crate::CalloutOutcome::TransportFailure { .. } => panic!("a buffered response must not fail in transport"),
     }
 }
 
@@ -5016,7 +5020,110 @@ async fn run_classified_real_upstream_502_is_not_response_too_large() {
         crate::CalloutOutcome::ResponseTooLarge { .. } => {
             panic!("a genuine upstream 502 must not be classified as ResponseTooLarge")
         },
+        crate::CalloutOutcome::TransportFailure { .. } => panic!("a real upstream 502 is not a transport failure"),
     }
+}
+
+#[cfg(feature = "chain-binding")]
+#[tokio::test]
+#[expect(clippy::large_futures, reason = "drives the full executor future in a test")]
+async fn run_classified_reports_transport_deadline_separately_from_upstream_responses() {
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let backend = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = vec![0_u8; 8192];
+        let _bytes_read = socket.read(&mut request).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _write_result = socket
+            .write_all(b"HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\n\r\n")
+            .await;
+    });
+
+    let registry = crate::FilterRegistry::with_builtins();
+    let mut entries: Vec<crate::FilterEntry> = serde_yaml::from_str(&buffered_chain_yaml(addr, "")).unwrap();
+    let pipeline = Arc::new(crate::FilterPipeline::build(&mut entries, &registry).unwrap());
+    let request = crate::SubRequest {
+        method: http::Method::GET,
+        uri: http::Uri::from_static("/"),
+        headers: HeaderMap::new(),
+        body: bytes::Bytes::new(),
+    };
+    let outcome = buffered_executor(1_048_576)
+        .run_classified(
+            &pipeline,
+            &request,
+            crate::RequestExtensions::default(),
+            Instant::now() + Duration::from_millis(100),
+        )
+        .await
+        .expect("transport deadline should be a classified outcome");
+    backend.abort();
+
+    assert!(matches!(
+        outcome,
+        crate::CalloutOutcome::TransportFailure {
+            status: 504,
+            failure: crate::CalloutTransportFailure::DeadlineExceeded,
+        }
+    ));
+}
+
+#[cfg(feature = "chain-binding")]
+#[tokio::test]
+#[expect(clippy::large_futures, reason = "drives the full executor future in a test")]
+async fn run_classified_preserves_a_real_upstream_504_response() {
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let backend = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = vec![0_u8; 8192];
+        let _bytes_read = socket.read(&mut request).await;
+        socket
+            .write_all(b"HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    });
+
+    let registry = crate::FilterRegistry::with_builtins();
+    let mut entries: Vec<crate::FilterEntry> = serde_yaml::from_str(&buffered_chain_yaml(addr, "")).unwrap();
+    let pipeline = Arc::new(crate::FilterPipeline::build(&mut entries, &registry).unwrap());
+    let request = crate::SubRequest {
+        method: http::Method::GET,
+        uri: http::Uri::from_static("/"),
+        headers: HeaderMap::new(),
+        body: bytes::Bytes::new(),
+    };
+    let outcome = buffered_executor(1_048_576)
+        .run_classified(
+            &pipeline,
+            &request,
+            crate::RequestExtensions::default(),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await
+        .expect("upstream 504 should remain an HTTP response");
+    backend.await.unwrap();
+
+    assert!(matches!(
+        outcome,
+        crate::CalloutOutcome::Response(crate::CalloutResponse::Buffered(response))
+            if response.status == 504
+    ));
 }
 
 #[tokio::test]
@@ -5459,6 +5566,9 @@ async fn run_classified_executor_side_body_overflow_returns_typed_response_too_l
         crate::CalloutOutcome::Response(_) => {
             panic!("a filter-grown oversized body must be classified too large")
         },
+        crate::CalloutOutcome::TransportFailure { .. } => {
+            panic!("an executor-side size limit is not a transport failure")
+        },
     }
 }
 
@@ -5505,6 +5615,9 @@ async fn abnormal_completion_body_is_bounded_by_max_response_bytes() {
         crate::CalloutOutcome::ResponseTooLarge { .. } => {
             panic!("an 8-byte completion body is within the 1 MiB ceiling")
         },
+        crate::CalloutOutcome::TransportFailure { .. } => {
+            panic!("a completed response must not be a transport failure")
+        },
     }
 }
 
@@ -5545,6 +5658,7 @@ async fn abnormal_stream_completion_uses_buffered_ceiling() {
         crate::CalloutOutcome::Response(_) => {
             panic!("an 8-byte completion body must breach the 4-byte ceiling")
         },
+        crate::CalloutOutcome::TransportFailure { .. } => panic!("a completion size limit is not a transport failure"),
     }
 }
 

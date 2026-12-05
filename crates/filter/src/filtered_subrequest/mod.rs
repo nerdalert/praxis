@@ -111,10 +111,6 @@ use praxis_core::{
 use tracing::{Instrument as _, warn};
 
 #[cfg(feature = "chain-binding")]
-pub use self::types::TransportFailure;
-#[cfg(not(feature = "chain-binding"))]
-pub(crate) use self::types::TransportFailure;
-#[cfg(feature = "chain-binding")]
 pub use self::types::{DialedEndpoint, StagedCluster};
 use self::{
     attempt::AttemptResult,
@@ -142,6 +138,7 @@ pub use self::{
     streaming::{CalloutResponseTooLarge, StreamBodySuppressed},
     types::{
         CalloutOutcome, CalloutResponse, StagedResponseMode, StagedUpstream, StagedUpstreamFallback, SubrequestRuntime,
+        TransportFailure,
     },
 };
 #[cfg(feature = "chain-binding")]
@@ -701,17 +698,15 @@ impl FilteredSubrequestExecutor {
     /// Run `request` through `pipeline` and return a *classified* outcome.
     ///
     /// Additive companion to [`run`](Self::run) for callers that must
-    /// distinguish an oversized response from other results. It behaves exactly
-    /// like `run` for every response the outbound chain produces, but instead of
-    /// collapsing a response-size overflow into a synthesized gateway response it
-    /// returns [`CalloutOutcome::ResponseTooLarge`] carrying the observed size
-    /// (when known) and the tripped limit. Both the transport-level overflow
-    /// (upstream body over the per-response ceiling) and the executor-side
-    /// body-limit breach (a response-body filter grew the body past the ceiling)
-    /// are covered, and the response-filter lifecycle runs in both cases.
+    /// distinguish an oversized response or synthesized transport failure from
+    /// an upstream response. It returns typed outcomes for response-size
+    /// overflow and transport failures. Callers can distinguish a deadline
+    /// from an upstream response with the same status without guessing from
+    /// status codes or body contents.
     ///
-    /// A genuine upstream `502` is delivered as
-    /// [`CalloutOutcome::Response`] — overflow is never inferred from status.
+    /// A genuine upstream `502` or `504` is delivered as
+    /// [`CalloutOutcome::Response`]. Status alone never identifies a transport
+    /// failure or response-size overflow.
     ///
     /// A classified overflow returns no HTTP response, so its completion
     /// status is zero. A stream that overflows after opening retains the
@@ -720,8 +715,8 @@ impl FilteredSubrequestExecutor {
     /// # Errors
     ///
     /// Returns [`FilterError`] under the same conditions as [`run`](Self::run),
-    /// except that a response-size overflow is reported as
-    /// [`CalloutOutcome::ResponseTooLarge`] rather than an error.
+    /// except that response-size overflows and synthesized transport failures
+    /// are returned as typed outcomes.
     ///
     /// # Examples
     ///
@@ -837,6 +832,15 @@ impl FilteredSubrequestExecutor {
                             limit,
                         },
                         failure,
+                    ));
+                }
+                if let Some(failure) = failure {
+                    return Ok((
+                        CalloutOutcome::TransportFailure {
+                            status: outcome.response.status,
+                            failure,
+                        },
+                        Some(failure),
                     ));
                 }
                 Ok((CalloutOutcome::Response(self.callout_response_from(opened)), failure))

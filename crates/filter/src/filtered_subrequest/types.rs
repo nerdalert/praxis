@@ -107,10 +107,6 @@ pub(crate) enum ResponseOrigin {
 
 /// Transport failure classification used to synthesize a gateway response.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(feature = "chain-binding"),
-    expect(unreachable_pub, reason = "the chain-binding API exposes this classification")
-)]
 #[non_exhaustive]
 pub enum TransportFailure {
     /// Admission control timed out before dispatch.
@@ -301,11 +297,11 @@ pub enum CalloutResponse {
 ///
 /// Additive companion to [`CalloutResponse`], returned by
 /// [`run_classified`](super::FilteredSubrequestExecutor::run_classified). It
-/// preserves the typed response-size-overflow classification that
-/// [`run`](super::FilteredSubrequestExecutor::run) collapses into a generic
-/// gateway response, so a caller can map an oversized response to its own status
-/// (for example HTTP 413) instead of an opaque 502. The overflow classification
-/// is exposed directly — never inferred from a `502` status.
+/// preserves typed response-size-overflow and transport-failure classifications
+/// that [`run`](super::FilteredSubrequestExecutor::run) collapses into a generic
+/// gateway response. Callers can map a transport deadline or oversized response
+/// to their own policy without treating an upstream `502` or `504` as a local
+/// transport failure.
 ///
 /// Marked `#[non_exhaustive]` so future classified outcomes can be added
 /// without breaking downstream `match` arms.
@@ -324,6 +320,16 @@ pub enum CalloutOutcome {
         actual: Option<usize>,
         /// The effective limit that was exceeded.
         limit: usize,
+    },
+    /// The executor synthesized an HTTP error because the outbound transport
+    /// failed. `failure` distinguishes a deadline from an upstream response
+    /// with the same status, so callers can apply timeout policy without
+    /// interpreting an empty or malformed response body as a transport error.
+    TransportFailure {
+        /// Gateway status associated with the transport failure.
+        status: u16,
+        /// Typed cause of the synthesized status.
+        failure: TransportFailure,
     },
 }
 
