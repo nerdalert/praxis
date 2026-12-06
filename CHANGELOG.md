@@ -19,6 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- `Listener` has a default-off `automatic_model_selection` setting for
+  higher-level AI gateways to opt in on a dedicated listener.
+
 - HTTP filters can read the downstream connection's client port and local
   address from `HttpFilterContext::client_socket_addr` and
   `local_socket_addr`, including in outbound chains and on `CONNECT`.
@@ -298,6 +301,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   CORS/CSRF settings.
 
 ### Fixed
+
+- Cancel buffered request-phase filter work when an HTTP/2 stream closes or an
+  HTTP/1 client disconnects after the request body is buffered.
 
 - Streaming callouts release their admission slot within the stream deadline
   even when returning the connection to the pool stalls after EOF.

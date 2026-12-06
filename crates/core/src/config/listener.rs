@@ -91,6 +91,18 @@ pub struct Listener {
     #[serde(default)]
     pub filter_chains: Vec<String>,
 
+    /// Explicitly enable automatic model selection for this listener in
+    /// higher-level AI gateway runtimes.
+    ///
+    /// This is a deployment opt-in, separate from the model-selection filter's
+    /// `mode` and from whether the binary was compiled with classifier support.
+    /// The core proxy does not invoke a selector; an AI runtime must require
+    /// this flag for an automatic-selection pipeline and reject mismatches.
+    /// Keep the pilot on a dedicated listener because its request filters may
+    /// read and buffer the full request body before forwarding.
+    #[serde(default)]
+    pub automatic_model_selection: bool,
+
     /// Forward-proxy (HTTP CONNECT) settings.
     ///
     /// When enabled, the listener accepts `CONNECT host:port` requests,
@@ -466,7 +478,22 @@ tls:
         let yaml = "name: test\naddress: \"0.0.0.0:8080\"";
         let listener: Listener = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(listener.protocol, ProtocolKind::Http, "default protocol should be Http");
+        assert!(
+            !listener.automatic_model_selection,
+            "automatic model selection should default off"
+        );
         assert!(listener.upstream.is_none(), "upstream should default to None for HTTP");
+    }
+
+    #[test]
+    fn parse_listener_can_explicitly_enable_automatic_model_selection() {
+        let listener: Listener =
+            serde_yaml::from_str("name: semantic-pilot\naddress: \"127.0.0.1:8081\"\nautomatic_model_selection: true")
+                .unwrap();
+        assert!(
+            listener.automatic_model_selection,
+            "the listener opt-in should be retained"
+        );
     }
 
     #[test]

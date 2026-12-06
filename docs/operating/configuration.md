@@ -223,6 +223,13 @@ need at least one filter chain; only `protocol: tcp` listeners that route via
 `upstream` or `cluster` may omit it. HTTP and TCP listeners can run in the
 same server.
 
+AI gateway runtimes may use `automatic_model_selection: true` to mark a
+dedicated listener where the configured request pipeline may replace a
+client-supplied model. The field defaults to `false`; core stores the opt-in but
+does not select models. Keep ordinary listeners unmarked. The AI runtime must
+validate that automatic selection is enabled only on a supported listener and
+pipeline. This setting does not make `model: auto` a request-level opt-in.
+
 ```yaml
 listeners:
   - name: public
