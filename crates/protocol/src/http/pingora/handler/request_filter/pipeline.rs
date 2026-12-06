@@ -196,7 +196,17 @@ pub(in crate::http) async fn execute(
     }
 
     let span = ctx.request_span.clone();
-    let pipeline_result = run_pipeline(pipeline, request, ctx).instrument(span).await;
+    let pipeline_result = if matches!(caps.request_body_mode, BodyMode::StreamBuffer { .. }) {
+        tokio::select! {
+            biased;
+            _ = wait_for_downstream_disconnect(session) => {
+                return Err(pingora_core::Error::new_down(pingora_core::ErrorType::ConnectionClosed));
+            },
+            result = run_pipeline(pipeline, request, ctx).instrument(span) => result,
+        }
+    } else {
+        run_pipeline(pipeline, request, ctx).instrument(span).await
+    };
 
     match pipeline_result {
         Ok(PipelineResult {
@@ -615,6 +625,20 @@ pub(in crate::http) async fn run_pipeline(
             header_mutations: Vec::new(),
         }),
         Err(e) => Err(e),
+    }
+}
+
+/// Keep buffered request-phase work from finishing after the client closes.
+/// HTTP/1 uses its idle body reader so the session's existing close and
+/// pipelining policy stays in force; HTTP/2 watches only this stream's
+/// close/reset signal.
+#[cfg(feature = "pingora")]
+async fn wait_for_downstream_disconnect(session: &mut Session) {
+    let downstream = session.as_downstream_mut();
+    if let Some(idle) = downstream.watch_h2_stream_close() {
+        drop(idle.await);
+    } else {
+        drop(downstream.read_body_or_idle(true).await);
     }
 }
 
