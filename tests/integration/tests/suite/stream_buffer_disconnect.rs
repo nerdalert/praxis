@@ -12,11 +12,61 @@ use std::{
 };
 
 use praxis_core::config::Config;
-use praxis_test_utils::{free_port, start_backend_with_shutdown, start_proxy};
+use praxis_test_utils::{
+    free_port, http_send, parse_body, start_backend_with_shutdown, start_echo_backend, start_proxy,
+};
 
 // -----------------------------------------------------------------------------
 // Tests
 // -----------------------------------------------------------------------------
+
+#[test]
+fn complete_nonsemantic_stream_buffer_request_reaches_backend_unchanged() {
+    let backend = start_echo_backend();
+    let proxy_port = free_port();
+    let yaml = format!(
+        r#"
+listeners:
+  - name: default
+    address: "127.0.0.1:{proxy_port}"
+    filter_chains: [main]
+filter_chains:
+  - name: main
+    filters:
+      - filter: json_body_field
+        field: model
+        header: X-Model
+      - filter: router
+        routes:
+          - path_prefix: "/"
+            cluster: backend
+      - filter: load_balancer
+        clusters:
+          - name: backend
+            endpoints:
+              - "127.0.0.1:{}"
+insecure_options:
+  allow_private_endpoints: true
+"#,
+        backend.port()
+    );
+    let config = Config::from_yaml(&yaml).unwrap();
+    let proxy = start_proxy(&config);
+    let body = r#"{"model":"ordinary-buffered","payload":"complete request"}"#;
+    let request = format!(
+        "POST /api HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+
+    let response = http_send(&proxy.addr().to_string(), &request);
+
+    assert_eq!(parse_status(&response), 200, "{response}");
+    assert_eq!(
+        parse_body(&response),
+        body,
+        "the buffered body must reach the backend unchanged"
+    );
+}
 
 #[test]
 fn stream_buffer_client_disconnect_is_not_a_server_error() {
